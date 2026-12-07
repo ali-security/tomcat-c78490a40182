@@ -25,10 +25,15 @@ import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.io.Reader;
 import java.io.Writer;
+import java.lang.reflect.Field;
 import java.net.Socket;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
+import javax.annotation.PreDestroy;
 import javax.net.SocketFactory;
 import javax.servlet.ReadListener;
 import javax.servlet.ServletException;
@@ -48,6 +53,7 @@ import static org.apache.catalina.startup.SimpleHttpClient.CRLF;
 import org.apache.catalina.Context;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
+import org.apache.coyote.http11.AbstractHttp11Protocol;
 
 public class TestUpgrade extends TomcatBaseTest {
 
@@ -100,6 +106,90 @@ public class TestUpgrade extends TomcatBaseTest {
     @Test
     public void testFirstCallToOnWritePossible() throws Exception {
         doTestFixedResponse(FixedResponseNonBlocking.class);
+    }
+
+    @Test
+    public void testUpgradeInfoUnregisteredWhenConnectionClosed() throws Exception {
+        // The upgrade handler never closes the WebConnection so all clean-up
+        // has to be performed by the container when the connection is closed.
+        UpgradeConnection uc = doUpgrade(NoClose.class);
+
+        AbstractHttp11Protocol<?> protocol =
+                (AbstractHttp11Protocol<?>) getTomcatInstance().getConnector().getProtocolHandler();
+        UpgradeGroupInfo groupInfo = protocol.getUpgradeGroupInfo("test");
+
+        List<UpgradeInfo> upgradeInfos = getUpgradeInfos(groupInfo);
+        waitForCondition(() -> getUpgradeInfoCount(groupInfo, upgradeInfos) == 1, 5000);
+        Assert.assertEquals(1, getUpgradeInfoCount(groupInfo, upgradeInfos));
+
+        // Closing the connector closes the connection. This is the only event
+        // that can trigger the clean-up of the upgrade registration.
+        getTomcatInstance().stop();
+
+        waitForCondition(() -> getUpgradeInfoCount(groupInfo, upgradeInfos) == 0, 10000);
+
+        // The registration must not outlive the connection.
+        Assert.assertEquals("The UpgradeInfo remained registered after the connection was closed.", 0,
+                getUpgradeInfoCount(groupInfo, upgradeInfos));
+
+        uc.shutdownInput();
+        uc.shutdownOutput();
+    }
+
+
+    @Test
+    public void testUpgradeHandlerDestroyedWhenConnectionClosed() throws Exception {
+        NoCloseTracking.reset();
+
+        // The upgrade handler never closes the WebConnection so the container
+        // has to destroy the handler when the connection is closed.
+        UpgradeConnection uc = doUpgrade(NoCloseTracking.class);
+
+        // The 101 response is sent before the handler is initialised
+        waitForCondition(() -> NoCloseTracking.initialised.get(), 5000);
+        Assert.assertTrue("The HttpUpgradeHandler was not initialised", NoCloseTracking.initialised.get());
+        Assert.assertFalse(NoCloseTracking.destroyMethodCalled.get());
+        Assert.assertFalse(NoCloseTracking.instanceDestroyed.get());
+
+        // Stopping the connector closes the connection. This is the only event
+        // that can trigger the clean-up of the upgrade handler.
+        getTomcatInstance().getConnector().stop();
+
+        waitForCondition(
+                () -> NoCloseTracking.destroyMethodCalled.get() && NoCloseTracking.instanceDestroyed.get(), 10000);
+
+        // The handler must not outlive the connection.
+        Assert.assertTrue("HttpUpgradeHandler.destroy() was not called after the connection was closed.",
+                NoCloseTracking.destroyMethodCalled.get());
+        Assert.assertTrue("The HttpUpgradeHandler instance was not destroyed after the connection was closed.",
+                NoCloseTracking.instanceDestroyed.get());
+
+        uc.shutdownInput();
+        uc.shutdownOutput();
+    }
+
+
+    @SuppressWarnings("unchecked")
+    private static List<UpgradeInfo> getUpgradeInfos(UpgradeGroupInfo groupInfo) throws Exception {
+        Field upgradeInfosField = UpgradeGroupInfo.class.getDeclaredField("upgradeInfos");
+        upgradeInfosField.setAccessible(true);
+        return (List<UpgradeInfo>) upgradeInfosField.get(groupInfo);
+    }
+
+
+    private static int getUpgradeInfoCount(UpgradeGroupInfo groupInfo, List<UpgradeInfo> upgradeInfos) {
+        // The list is guarded by the UpgradeGroupInfo instance
+        synchronized (groupInfo) {
+            return upgradeInfos.size();
+        }
+    }
+
+
+    private static void waitForCondition(BooleanSupplier condition, long timeoutMs) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (!condition.getAsBoolean() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50);
+        }
     }
 
     private void doTestCheckClosed(
@@ -287,6 +377,63 @@ public class TestUpgrade extends TomcatBaseTest {
         @Override
         public void destroy() {
             // NO-OP
+        }
+    }
+
+
+    public static class NoClose implements HttpUpgradeHandler {
+        @Override
+        public void init(WebConnection connection) {
+            // Open the streams to make the upgraded connection fully active but
+            // never close the WebConnection.
+            try {
+                connection.getInputStream();
+                connection.getOutputStream();
+            } catch (IOException ioe) {
+                throw new IllegalStateException(ioe);
+            }
+        }
+
+        @Override
+        public void destroy() {
+            // NO-OP
+        }
+    }
+
+
+    public static class NoCloseTracking implements HttpUpgradeHandler {
+
+        static final AtomicBoolean initialised = new AtomicBoolean();
+        static final AtomicBoolean destroyMethodCalled = new AtomicBoolean();
+        static final AtomicBoolean instanceDestroyed = new AtomicBoolean();
+
+        static void reset() {
+            initialised.set(false);
+            destroyMethodCalled.set(false);
+            instanceDestroyed.set(false);
+        }
+
+        @Override
+        public void init(WebConnection connection) {
+            // Open the streams to make the upgraded connection fully active but
+            // never close the WebConnection.
+            try {
+                connection.getInputStream();
+                connection.getOutputStream();
+            } catch (IOException ioe) {
+                throw new IllegalStateException(ioe);
+            }
+            initialised.set(true);
+        }
+
+        @Override
+        public void destroy() {
+            destroyMethodCalled.set(true);
+        }
+
+        @PreDestroy
+        public void preDestroy() {
+            instanceDestroyed.set(true);
         }
     }
 
