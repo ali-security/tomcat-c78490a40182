@@ -17,6 +17,7 @@
 package org.apache.catalina.webresources;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.util.Set;
 
@@ -66,6 +67,74 @@ public abstract class AbstractTestResourceSetMount
     public void testWriteAbove() {
         InputStream is = new ByteArrayInputStream("test".getBytes());
         Assert.assertFalse(resourceRoot.write("/", is, false));
+    }
+
+    /*
+     * Paths that start with the mount point but do not continue with a '/'
+     * (e.g. /mountd1 for a mount at /mount) are outside of the mount and must
+     * not be mapped to the mounted resources.
+     */
+    @Test
+    public final void testGetResourceMountPrefixNoSeparator() {
+        WebResource webResource = resourceRoot.getResource(getMount() + "d1");
+        Assert.assertFalse(webResource.exists());
+
+        webResource = resourceRoot.getResource(getMount() + "d1/");
+        Assert.assertFalse(webResource.exists());
+
+        webResource = resourceRoot.getResource(getMount() + "f1.txt");
+        Assert.assertFalse(webResource.exists());
+
+        webResource = resourceRoot.getResource(getMount() + "d1/d1-f1.txt");
+        Assert.assertFalse(webResource.exists());
+    }
+
+    @Test
+    public final void testListMountPrefixNoSeparator() {
+        String[] results = resourceRoot.list(getMount() + "d1");
+
+        Assert.assertNotNull(results);
+        Assert.assertEquals(0, results.length);
+    }
+
+    @Test
+    public final void testListWebAppPathsMountPrefixNoSeparator() {
+        Set<String> results = resourceRoot.listWebAppPaths(getMount() + "d1");
+
+        Assert.assertNull(results);
+    }
+
+    @Test
+    public final void testMkdirMountPrefixNoSeparator() {
+        String newDirName = getNewDirName();
+        File file = new File(getBaseDir(), newDirName);
+
+        boolean result = resourceRoot.mkdir(getMount() + newDirName);
+        boolean exists = file.exists();
+        if (exists) {
+            // Clean-up so other tests are not affected
+            file.delete();
+        }
+
+        Assert.assertFalse(result);
+        Assert.assertFalse(exists);
+    }
+
+    @Test
+    public final void testWriteMountPrefixNoSeparator() {
+        String newFileName = getNewFileName();
+        File file = new File(getBaseDir(), newFileName);
+        InputStream is = new ByteArrayInputStream("test".getBytes());
+
+        boolean result = resourceRoot.write(getMount() + newFileName, is, false);
+        boolean exists = file.exists();
+        if (exists) {
+            // Clean-up so other tests are not affected
+            file.delete();
+        }
+
+        Assert.assertFalse(result);
+        Assert.assertFalse(exists);
     }
 
     @Override
