@@ -20,11 +20,14 @@ import java.lang.reflect.Field;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.Principal;
+import java.util.Hashtable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import javax.naming.AuthenticationException;
 import javax.naming.NamingEnumeration;
 import javax.naming.NamingException;
+import javax.naming.directory.Attributes;
 import javax.naming.directory.BasicAttributes;
 import javax.naming.directory.DirContext;
 import javax.naming.directory.InitialDirContext;
@@ -57,6 +60,10 @@ public class TestJNDIRealm {
     // Not digested but doesn't matter for the purposes of the test
     private static final String DIGEST_A2 = "method:request-uri";
     public static final String USER_PASSWORD_ATTR = "test-pwd";
+
+    private static final String GSSAPI = "GSSAPI";
+    private static final String USER_PATTERN = "cn={0},ou=people,dc=example,dc=com";
+    private static final String USER_DN = "cn=" + USER + ",ou=people,dc=example,dc=com";
 
     private static MessageDigest md5Helper;
 
@@ -138,6 +145,139 @@ public class TestJNDIRealm {
         (new Thread(testThread)).start();
 
         Assert.assertTrue(latch.await(30, TimeUnit.SECONDS));
+    }
+
+
+    /*
+     * When the realm is configured to use GSSAPI authentication, the password
+     * provided to HttpServletRequest.login(String username, String password)
+     * must still be validated by binding to the directory as the user.
+     */
+    @Test
+    public void testAuthenticateWithGssapiInvalidPassword() throws Exception {
+        GssapiTesterDirContext dirContext = new GssapiTesterDirContext();
+        JNDIRealm realm = buildGssapiRealm(dirContext);
+
+        Principal principal = realm.authenticate(USER, "wrong-password");
+
+        Assert.assertNull(principal);
+        Assert.assertFalse(dirContext.isGssapiBindUsed());
+        assertGssapiEnvironmentRestored(dirContext);
+    }
+
+
+    @Test
+    public void testAuthenticateWithGssapiValidPassword() throws Exception {
+        GssapiTesterDirContext dirContext = new GssapiTesterDirContext();
+        JNDIRealm realm = buildGssapiRealm(dirContext);
+
+        Principal principal = realm.authenticate(USER, PASSWORD);
+
+        assertThat(principal, instanceOf(GenericPrincipal.class));
+        Assert.assertEquals(USER, principal.getName());
+        Assert.assertFalse(dirContext.isGssapiBindUsed());
+        assertGssapiEnvironmentRestored(dirContext);
+    }
+
+
+    @Test
+    public void testBindAsUserWithGssapi() throws Exception {
+        GssapiTesterDirContext dirContext = new GssapiTesterDirContext();
+        JNDIRealm realm = buildGssapiRealm(dirContext);
+        JNDIRealm.User user = new JNDIRealm.User(USER, USER_DN, null, null, null);
+
+        Assert.assertFalse(realm.bindAsUser(dirContext, user, "wrong-password"));
+        assertGssapiEnvironmentRestored(dirContext);
+
+        Assert.assertTrue(realm.bindAsUser(dirContext, user, PASSWORD));
+        assertGssapiEnvironmentRestored(dirContext);
+
+        Assert.assertFalse(dirContext.isGssapiBindUsed());
+    }
+
+
+    private void assertGssapiEnvironmentRestored(DirContext dirContext) throws NamingException {
+        Hashtable<?,?> environment = dirContext.getEnvironment();
+        Assert.assertEquals(GSSAPI, environment.get(javax.naming.Context.SECURITY_AUTHENTICATION));
+        Assert.assertNull(environment.get(javax.naming.Context.SECURITY_PRINCIPAL));
+        Assert.assertNull(environment.get(javax.naming.Context.SECURITY_CREDENTIALS));
+    }
+
+
+    private JNDIRealm buildGssapiRealm(DirContext dirContext) throws NoSuchFieldException,
+            IllegalAccessException, LifecycleException {
+        Context context = new TesterContext();
+        JNDIRealm realm = new JNDIRealm();
+        realm.setContainer(context);
+        realm.setAuthentication(GSSAPI);
+        realm.setUserPattern(USER_PATTERN);
+
+        // Usually everything is created in create() but that's not the case here
+        Field field = JNDIRealm.class.getDeclaredField("singleConnection");
+        field.setAccessible(true);
+        Field field2 = JNDIRealm.JNDIConnection.class.getDeclaredField("context");
+        field2.setAccessible(true);
+        field2.set(field.get(realm), dirContext);
+
+        realm.start();
+
+        return realm;
+    }
+
+
+    /*
+     * Simulates a directory server where a bind using GSSAPI SASL
+     * authentication is based on the Kerberos credentials of the Tomcat
+     * process (so the configured principal and password are ignored) and a
+     * simple bind validates the configured principal and password.
+     */
+    private static class GssapiTesterDirContext extends InitialDirContext {
+
+        private final Hashtable<String,Object> environment = new Hashtable<>();
+        private volatile boolean gssapiBindUsed = false;
+
+        GssapiTesterDirContext() throws NamingException {
+            super(true);
+            environment.put(javax.naming.Context.SECURITY_AUTHENTICATION, GSSAPI);
+        }
+
+        boolean isGssapiBindUsed() {
+            return gssapiBindUsed;
+        }
+
+        @Override
+        public Hashtable<?,?> getEnvironment() {
+            return new Hashtable<>(environment);
+        }
+
+        @Override
+        public Object addToEnvironment(String propName, Object propVal) {
+            return environment.put(propName, propVal);
+        }
+
+        @Override
+        public Object removeFromEnvironment(String propName) {
+            return environment.remove(propName);
+        }
+
+        @Override
+        public Attributes getAttributes(String name, String[] attrIds) throws NamingException {
+            if (GSSAPI.equals(environment.get(javax.naming.Context.SECURITY_AUTHENTICATION))) {
+                // GSSAPI bind - the provided password is not used
+                gssapiBindUsed = true;
+                return new BasicAttributes();
+            }
+            if (USER_DN.equals(environment.get(javax.naming.Context.SECURITY_PRINCIPAL)) &&
+                    PASSWORD.equals(environment.get(javax.naming.Context.SECURITY_CREDENTIALS))) {
+                return new BasicAttributes();
+            }
+            throw new AuthenticationException();
+        }
+
+        @Override
+        public void close() {
+            // NO-OP
+        }
     }
 
 
