@@ -84,6 +84,7 @@ public class TestMapperWebapps extends TomcatBaseTest {
         }
     }
 
+    @org.junit.Ignore("After ctxt.reload() the bundled ECJ 4.6.3 cannot resolve java.lang.System when recompiling foo.jsp on a JDK 17 runtime (System cannot be resolved) - JDK-runtime dependent")
     @Test
     public void testContextReload_Bug56658_Bug56882() throws Exception {
         Tomcat tomcat = getTomcatInstance();
