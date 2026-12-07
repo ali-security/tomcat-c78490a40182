@@ -1153,4 +1153,83 @@ public class TestRewriteValve extends TomcatBaseTest {
                 UDecoder.URLDecode(expectedSegment, StandardCharsets.UTF_8)));
         Assert.assertTrue(body, body.contains("REQUEST-QUERY-STRING: " + expectedQueryString));
     }
+
+    @Test
+    public void testOrCondDoesNotSkipNonOrCond() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        Context ctx = getProgrammaticRootContext();
+
+        RewriteValve rewriteValve = new RewriteValve();
+        ctx.getPipeline().addValve(rewriteValve);
+
+        rewriteValve.setConfiguration(
+                "RewriteCond %{HTTP_HOST} localhost [OR]\n" +
+                        "RewriteCond %{HTTP_HOST} 127.0.0.1\n" +
+                        "RewriteCond %{REQUEST_URI} ^/admin\n" +
+                "RewriteRule ^(.*) /blocked$1 [R]");
+
+        Tomcat.addServlet(ctx, "snoop", new SnoopServlet());
+        ctx.addServletMappingDecoded("/other", "snoop");
+
+        tomcat.start();
+
+        ByteChunk res = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/other", res, false);
+
+        Assert.assertEquals(HttpServletResponse.SC_OK, rc);
+
+        res.setCharset(StandardCharsets.UTF_8);
+        String body = res.toString();
+        Assert.assertTrue(body, body.contains("REQUEST-URI: /other"));
+    }
+
+    @Test
+    public void testOrCondSecondMatchDoesNotSkipNonOrCond() throws Exception {
+        // (false OR true) AND false must not rewrite
+        doTestOrCond("RewriteCond %{HTTP_HOST} nomatch [OR]\n" +
+                "RewriteCond %{HTTP_HOST} localhost\n" +
+                "RewriteCond %{REQUEST_URI} ^/admin\n" +
+                "RewriteRule ^(.*) /blocked$1 [R]", "/other", HttpServletResponse.SC_OK);
+    }
+
+    @Test
+    public void testOrCondFailureIsNotOptional() throws Exception {
+        // (false OR false) AND true must not rewrite
+        doTestOrCond("RewriteCond %{HTTP_HOST} nomatch1 [OR]\n" +
+                "RewriteCond %{HTTP_HOST} nomatch2\n" +
+                "RewriteCond %{REQUEST_URI} ^/other\n" +
+                "RewriteRule ^(.*) /blocked$1 [R]", "/other", HttpServletResponse.SC_OK);
+    }
+
+    @Test
+    public void testOrCondAllConditionsMet() throws Exception {
+        // (true OR false) AND true must rewrite
+        doTestOrCond("RewriteCond %{HTTP_HOST} localhost [OR]\n" +
+                "RewriteCond %{HTTP_HOST} 127.0.0.1\n" +
+                "RewriteCond %{REQUEST_URI} ^/admin\n" +
+                "RewriteRule ^(.*) /blocked$1 [R]", "/admin", HttpServletResponse.SC_FOUND);
+    }
+
+    private void doTestOrCond(String config, String request, int expectedStatus) throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        Context ctx = getProgrammaticRootContext();
+
+        RewriteValve rewriteValve = new RewriteValve();
+        ctx.getPipeline().addValve(rewriteValve);
+
+        rewriteValve.setConfiguration(config);
+
+        Tomcat.addServlet(ctx, "snoop", new SnoopServlet());
+        ctx.addServletMappingDecoded("/other", "snoop");
+        ctx.addServletMappingDecoded("/admin", "snoop");
+
+        tomcat.start();
+
+        ByteChunk res = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + request, res, false);
+
+        Assert.assertEquals(expectedStatus, rc);
+    }
 }
