@@ -115,6 +115,11 @@ public abstract class FileUploadBase {
      */
     public static final String MULTIPART_MIXED = "multipart/mixed";
 
+    /**
+     * Default per part header size limit in bytes.
+     */
+    public static final int DEFAULT_PART_HEADER_SIZE_MAX = 512;
+
     // ----------------------------------------------------------- Data members
 
     /**
@@ -134,6 +139,11 @@ public abstract class FileUploadBase {
      * request. A value of -1 indicates no maximum.
      */
     private long fileCountMax = -1;
+
+    /**
+     * The maximum permitted size of the headers provided with a single part in bytes.
+     */
+    private int partHeaderSizeMax = DEFAULT_PART_HEADER_SIZE_MAX;
 
     /**
      * The content encoding to use when reading part headers.
@@ -227,6 +237,24 @@ public abstract class FileUploadBase {
      */
     public void setFileCountMax(final long fileCountMax) {
         this.fileCountMax = fileCountMax;
+    }
+
+    /**
+     * Obtain the per part size limit for headers.
+     *
+     * @return The maximum size of the headers for a single part in bytes.
+     */
+    public int getPartHeaderSizeMax() {
+        return partHeaderSizeMax;
+    }
+
+    /**
+     * Sets the per part size limit for headers.
+     *
+     * @param partHeaderSizeMax The maximum size of the headers in bytes.
+     */
+    public void setPartHeaderSizeMax(final int partHeaderSizeMax) {
+        this.partHeaderSizeMax = partHeaderSizeMax;
     }
 
     /**
